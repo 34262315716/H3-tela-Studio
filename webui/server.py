@@ -2224,6 +2224,13 @@ def ckpt_unreadable(path):
     return not is_pruned(path)
 
 
+def ckpt_blocked(path, bad=None):
+    """生成前和模型列表共用：这个主模型要不要拦。旧版（2.8 及以前）在 VAE、LoRA 等别的文件缺权重时也会把主模型记进不支持名单，
+    文件头是剪枝版的就不信那条记录，让 tela 自己试；真读不了，启动失败时会按缺的是哪个文件重新判断。"""
+    bad = bad_ckpts() if bad is None else bad
+    return ckpt_unreadable(path) or (Path(str(path)).name in bad and not is_pruned(path))
+
+
 def refmod_dir():
     return models_dir() / "refmods"
 
@@ -2663,7 +2670,7 @@ def scan_models():
             if re.search(r"roformer|melband|vae|umt5|t5xxl|clip_|text_enc", p.name, re.I):     # 和主模型放在同一个文件夹里的音频分离、VAE、文本编码器，不是主模型
                 continue
             # 旧版（2.8 及以前）在 VAE、LoRA 等别的文件缺权重时也会把主模型记成不支持；文件头是剪枝版的就不信那条旧记录
-            ckpts.append({"path": str(p), "name": p.name, "rel": rel, "gb": round(p.stat().st_size / 2**30, 1), "bad": ckpt_unreadable(p) or (p.name in bad and not is_pruned(p))})
+            ckpts.append({"path": str(p), "name": p.name, "rel": rel, "gb": round(p.stat().st_size / 2**30, 1), "bad": ckpt_blocked(p, bad)})
     loras, more = [], []      # more：名字看不出是 H3 的，放在「更多 LoRA」里让用户自己选
     lr = m / "loras"
     if lr.is_dir():
@@ -4362,7 +4369,7 @@ def run_job(job):
     if not TELA.alive() or TELA.profile != want or TELA.state != "ready" or getattr(TELA, "spark", "on") != spark_now or getattr(TELA, "opts", tela_opts()) != tela_opts():
         job["stage"] = "加载模型"
         log("加载模型 " + Path(prof["checkpoint"]).name + "".join(f" + {Path(l['file']).name}:{l['strength']}" for l in prof["loras"]))
-        if Path(prof["checkpoint"]).name in bad_ckpts() or ckpt_unreadable(prof["checkpoint"]):
+        if ckpt_blocked(prof["checkpoint"]):
             raise RuntimeError(bad_msg(prof["checkpoint"]))
         if not TELA.start(prof["checkpoint"], prof["loras"]):
             te = tela_opts()[0]
