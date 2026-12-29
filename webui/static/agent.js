@@ -61,8 +61,9 @@
   function mdInfo() {
     if (!MDM) return null;
     const plans = planShotMd(MDM.md);
-    return { name: MDM.name, current: MDM.cur, merge: !!MDM.merge, aspect: MDM.md.aspect || null, errors: MDM.md.errors, skipped: MDM.md.skipped,
-      blocks: MDM.md.blocks.map((b, i) => ({ index: i, n: b.n, start: b.start, end: b.end, seconds: plans[i] && +plans[i].len.toFixed(2), frames: plans[i] && plans[i].frames, on: !!MDM.on[i], problem: (plans[i] && plans[i].bad) || null, prompt: i === MDM.cur && tab === 'ref' ? ST.ref.prompt : b.prompt })) };
+    return { name: MDM.name, kind: MDM.md.pack ? 'pack' : 'md', current: MDM.cur, merge: !!MDM.merge, aspect: MDM.md.aspect || null, errors: MDM.md.errors, skipped: MDM.md.skipped, notes: MDM.md.notes || [],
+      blocks: MDM.md.blocks.map((b, i) => ({ index: i, n: b.n, id: b.id, title: b.title || undefined, start: b.start, end: b.end,
+        ...(b.pack ? { images: b.pack.pics.length, videos: b.pack.vids.length, audios: b.pack.auds.length, transition: plans[i] && plans[i].cont ? '接续' : '硬切', transition_note: (plans[i] && plans[i].contLost) || undefined } : {}), seconds: plans[i] && +plans[i].len.toFixed(2), frames: plans[i] && plans[i].frames, on: !!MDM.on[i], problem: (plans[i] && plans[i].bad) || null, prompt: i === MDM.cur && tab === 'ref' ? ST.ref.prompt : b.prompt })) };
   }
   function derived(t) {
     return withTab(t, () => {
@@ -167,6 +168,15 @@
     return { asset: assetsOf(t)[slot][index] };
   };
 
+  // 制作包：pages = {相对路径: 页面 HTML}，media = 包里其余文件的相对路径；dry 时只返回要用哪些素材，paths = {相对路径: 素材库路径}
+  A.load_pack = async ({ name, pages = {}, media = [], paths = {}, dry = false, page = '', spath = '' }) => {
+    const files = new Map();
+    for (const [p, tx] of Object.entries(pages)) files.set(p, async () => new File([tx], p.split('/').pop(), { type: 'text/html' }));
+    for (const p of media) if (!files.has(p)) files.set(p, async () => { throw new Error('素材没有传上来：' + p); });
+    const r = await loadPack(name || '制作包', files, spath ? { spath } : null, false, { dry, paths, page });
+    if (dry) { need(r, '没读出制作包'); return r; }
+    need(MDM && MDM.md.pack, '没读出制作包'); return mdInfo();
+  };
   A.load_md = ({ name, text }) => { need(text, 'md 内容是空的'); loadShotMd(name || 'storyboard.md', text, null); need(MDM, '没读出分镜块'); return mdInfo(); };
   A.md_set = ({ on, merge, current }) => {
     need(MDM, '现在没有读入分镜 md');
@@ -202,15 +212,29 @@
   }
   const brief = j => plain({ tab: j.tab, request: j.request, profile: j.profile, trim: j.trim, cut: j.cut, expand: j.expand, inpaint: j.inpaint, refmods: j.refmods, blur: j.blur, autofix: j.autofix, chain: j.chain });
 
+  // 没开分窗口、但这次给 tela 的显存一次跑不完：引擎会自己分窗口（只在它日志里警告）。提交前先告诉 AI
+  function autoWin(jobs) {
+    const strip = x => String(x).replace(/<[^>]+>/g, '');
+    return jobs.map((j, i) => {
+      const a = autoWinOf(j); if (!a) return null;
+      const g = restartGain(a.frames);
+      return { job: i, label: j.chain ? `分镜 ${j.chain.n}` : '', frames: a.frames, windows: a.n, window_frames: a.win_frames,
+        tela_vram_gb: +effVramGb().toFixed(1), single_pass_max_sec: Math.floor(singleMaxF() / FPS), reason: strip(vramWhy()),
+        restart_engine_gb: g ? +g.gb.toFixed(1) : null, restart_fits: g ? g.fits : null,
+        advice: (g ? `重启引擎（release_memory mode=all）后能给 tela ${g.gb.toFixed(1)} GB${g.fits ? '，可以一次跑完' : ''}；` : '关掉占显存的程序后重启引擎（release_memory mode=all）；')
+          + '或打开长视频分窗口（set_form winOn: true）并用 || 按窗口分段提示词；或者照样生成（每个窗口读整段提示词，可能重演）' };
+    }).filter(Boolean);
+  }
+
   A.preview = ({ tab: t } = {}) => {
     t = tabOf(t);
-    const { jobs } = build(t);
-    return { jobs: jobs.map(brief), window_mismatch: winCheck(jobs) };
+    const { jobs } = build(t), aw = autoWin(jobs);
+    return { jobs: jobs.map(brief), window_mismatch: winCheck(jobs), auto_window: aw, vram: plain(VR_NOW) };
   };
 
   A.generate = async ({ tab: t, on_window_mismatch = 'abort' } = {}) => {
     t = tabOf(t);
-    const { jobs, cid } = build(t), bad = winCheck(jobs);
+    const { jobs, cid } = build(t), bad = winCheck(jobs), aw = autoWin(jobs);
     if (bad.length) {
       if (on_window_mismatch === 'abort')
         throw new Error('分窗口的提示词段数和窗口数对不上：' + JSON.stringify(bad) + '。用 || 按窗口分段（get_window_template 有写法），或 on_window_mismatch="split" 按 [Shot n] 自动拆，或 "ignore" 照样生成（每个窗口会从头重演）');
@@ -232,7 +256,8 @@
     poll();
     say(ids.length ? `提交了 ${ids.length} 个生成任务` : '提交失败');
     need(ids.length, errors.join('；') || '没有提交成功');
-    return { job_ids: ids, errors, jobs: jobs.map(brief) };
+    return { job_ids: ids, errors, jobs: jobs.map(brief), auto_window: aw,
+      ...(aw.length ? { warning: `显存不够：${aw.length} 条会被引擎自动分窗口（${aw.map(x => (x.label || '这条') + ' ' + x.windows + ' 个').join('、')}）。${aw[0].reason}` } : {}) };
   };
 
   A.get_window_template = ({ tab: t } = {}) => {

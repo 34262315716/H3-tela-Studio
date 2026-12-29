@@ -71,7 +71,7 @@ button:focus-visible { outline:2px solid var(--accent-line); outline-offset:2px;
 svg.i { width:16px; height:16px; flex:none; stroke:currentColor; fill:none; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
 svg.i.s { width:14px; height:14px; }
 svg.i.l { width:22px; height:22px; }
-.hidden { display:none !important; }
+.hidden:where(:not(.fh-promo *)) { display:none !important; }   /* 顶部广告条里的 hidden 是网站自己的响应式写法，不归这条管 */
 .grow { flex:1; }
 
 /* ================================================================ 会动的背景 */
@@ -620,6 +620,11 @@ details.adv[open] summary svg { transform:rotate(90deg); }
 .fc .ft span:first-child { opacity:.8; font-weight:500; }
 .fc .st { position:absolute; top:6px; right:6px; width:20px; height:20px; border-radius:50%; display:grid; place-items:center; background:var(--grad); box-shadow:0 2px 8px rgba(0,0,0,.35); }
 .fc .st svg { fill:#fff; stroke:#fff; width:11px; height:11px; }
+.fc .aw-bd { position:absolute; bottom:24px; left:6px; z-index:1; padding:2px 7px; border-radius:999px; font-size:10.5px; font-weight:600; color:#fff; background:color-mix(in srgb, var(--warn) 85%, #000); box-shadow:0 2px 8px rgba(0,0,0,.35); pointer-events:auto; }
+.fc .aw-tag { display:inline-block; margin:4px 0 0; padding:1px 7px; border-radius:999px; font-size:10.5px; font-weight:600; color:var(--warn); background:color-mix(in srgb, var(--warn) 14%, transparent); }
+.aw-box p { margin:0 0 10px; line-height:1.65; }
+.aw-box .aw-gain { display:flex; gap:8px; align-items:flex-start; padding:8px 10px; border-radius:10px; background:color-mix(in srgb, var(--accent) 12%, transparent); }
+.aw-box .aw-gain .i { flex:none; margin-top:3px; color:var(--accent); }
 .fc .bd { position:absolute; top:6px; left:6px; font-size:10.5px; font-weight:700; padding:0 8px; border-radius:999px; color:#fff; background:rgba(20,16,32,.55); border:1px solid rgba(255,255,255,.18); }
 .fc .bd.fail { background:var(--danger); border-color:transparent; }
 .fc.txt { aspect-ratio:1; display:flex; flex-direction:column; justify-content:center; padding:8px 9px; color:var(--muted); font-size:11px; line-height:1.5; background:var(--card-2); }
@@ -1283,12 +1288,36 @@ html:not(.theme-dark) .tabs { background:rgba(90,70,160,.07); }
 /* 分镜 md：提示词框上面的分镜条 */
 .mdstrip { display:flex; flex-direction:column; gap:8px; padding:10px 12px; margin-bottom:8px; border-radius:12px; background:var(--soft); border:1px solid var(--line); }
 .mdstrip .hint { margin-top:0; }
+/* ---------------------------------------------------------------- 顶部广告条：样式全部来自 API 站（/api/promo.css 从网站样式表里抽出来），这里只管放在哪 */
+.fh-promo { position:fixed; left:0; right:0; top:0; z-index:20; line-height:1.5; }
+.fh-promo[hidden] { display:none; }
+html.has-promo .app, html.has-promo .app.no-cast { top:var(--promo-h, 42px); }
+:where(.fh-promo) *, :where(.fh-promo) ::before, :where(.fh-promo) ::after { box-sizing:border-box; margin:0; padding:0; border:0 solid; }
+:where(.fh-promo) ul { list-style:none; }
+:where(.fh-promo) a { color:inherit; text-decoration:inherit; }
+:where(.fh-promo) svg { display:block; vertical-align:middle; }
+.fh-promo .promo-banner { padding-right:16px; }   /* 网站右边给关闭按钮留了位置，这里没有关闭按钮 */
+.slot-clear { display:inline-flex; align-items:center; gap:3px; margin-right:6px; padding:2px 7px; border-radius:7px; font-size:11px; color:var(--muted); background:transparent; border:1px solid transparent; cursor:pointer; }
+.slot-clear:hover { color:var(--danger); border-color:var(--line-2); background:var(--card-2); }
+/* 小号上传格（音频参考、分镜 md / 制作包）：素材栏够宽时图标和文字一行，窄了一起换成上下两行 */
+#assets { container-type:inline-size; }
+.drop.sm { min-height:72px; flex-direction:row; gap:10px; }
+.drop.sm .big { margin-bottom:0; }
+@container (max-width:252px) {          /* 再窄，「拖入分镜 md 或制作包」下面的两个按钮会挤成两行 */
+  .drop.sm { flex-direction:column; gap:6px; padding:14px 10px; }
+}
+.md-picks { display:flex; flex-wrap:wrap; justify-content:center; gap:6px 8px; margin-top:2px; }
+.md-picks .link { font-size:12px; white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
 .mds-h { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); min-width:0; }
 .mds-h b { color:var(--text); font-size:13px; white-space:nowrap; }
 .mds-n { max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text-2); }
 .mds-t { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .mds-m { display:inline-flex; align-items:center; gap:5px; cursor:pointer; white-space:nowrap; }
-.mds-l { display:flex; flex-wrap:wrap; gap:6px; max-height:132px; overflow:auto; }
+.mds-l { display:flex; flex-wrap:wrap; gap:6px; max-height:92px; overflow-y:auto; overflow-x:hidden; padding-right:6px; scrollbar-gutter:stable; }   /* 最多两行半，露出半行提示还能往下滚 */
+.mds-l::-webkit-scrollbar { width:8px; }
+.mds-l::-webkit-scrollbar-track { background:color-mix(in srgb, var(--text) 8%, transparent); border-radius:8px; }
+.mds-l::-webkit-scrollbar-thumb { background:color-mix(in srgb, var(--accent) 75%, transparent); border-radius:8px; border:0; min-height:24px; }
+.mds-l::-webkit-scrollbar-thumb:hover { background:var(--accent); }
 .mdc { display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px; padding:5px 10px; border-radius:9px; font-size:12px; color:var(--muted); background:var(--card-2); border:1px solid var(--line); cursor:pointer; }
 .mdc:hover { border-color:var(--line-2); }
 .mdc.on { border-color:var(--accent); background:var(--accent-soft); color:var(--text-2); }
@@ -1343,6 +1372,12 @@ select.inp { color:var(--text); }
 select.inp option { background:#f3f0fb; color:#231f30; }
 html.theme-dark select.inp option { background:#1c1929; color:#f1edfa; }
 .mds-h .link { white-space:nowrap; }
+/* 制作包改过提示词：「写回」按钮变成醒目的实心按钮，轻轻呼吸提醒 */
+.mds-h .link.wb-on { display:inline-flex; align-items:center; gap:4px; padding:3px 11px; border-radius:999px; border:0; font-weight:700; color:#fff;
+  background:linear-gradient(135deg, #f08a3c, #e2508a); box-shadow:0 4px 14px -4px rgba(226,80,138,.7); animation:wbPulse 2.4s ease-in-out infinite; }
+.mds-h .link.wb-on:hover { filter:brightness(1.08); }
+@keyframes wbPulse { 0%, 100% { box-shadow:0 4px 14px -4px rgba(226,80,138,.7); } 50% { box-shadow:0 4px 20px -2px rgba(240,138,60,.95); } }
+@media (prefers-reduced-motion:reduce) { .mds-h .link.wb-on { animation:none; } }
 
 /* 主模型列表：不支持的一组带一点红底 */
 .pop .it.bad { background:color-mix(in srgb, var(--danger) 8%, transparent); }
@@ -1489,6 +1524,11 @@ html:not(.theme-dark) .wtpl b { color:#c46a00; }
 .mcp-url { display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:8px 10px; align-items:center; margin-top:10px; padding:11px 12px; border-radius:14px; border:1px solid var(--line); background:var(--soft); }
 .mcp-url .t { grid-column:1 / -1; display:flex; flex-direction:column; gap:3px; }
 .mcp-url .t b { font-size:13px; } .mcp-url .t span { font-size:11.5px; color:var(--muted); line-height:1.5; }
+/* 一键接入任何 AI agent：说明在左，按钮在右，比下面的手动方式醒目 */
+.mcp-agent { border-color:color-mix(in srgb, var(--accent) 45%, var(--line)); background:linear-gradient(135deg, color-mix(in srgb, var(--accent) 14%, var(--soft)), var(--soft)); }
+.mcp-agent .t { grid-column:1; }
+.mcp-agent [data-mcpcp="agent"] { grid-column:2; white-space:nowrap; font-weight:700; color:#fff; border:0; background:linear-gradient(135deg, #8b6cff, #e2508a); box-shadow:0 4px 14px -5px rgba(139,108,255,.8); }
+.mcp-agent [data-mcpcp="agent"]:hover { filter:brightness(1.08); }
 .mcp-url code { font-size:12.5px; padding:6px 10px; border-radius:9px; background:var(--card); color:var(--accent); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; user-select:all; }
 .mcp-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; margin-top:12px; }
 .mcp-grid .sk-cl-t b { white-space:normal; overflow:visible; text-overflow:clip; line-height:1.25; word-break:break-word; }

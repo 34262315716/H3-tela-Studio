@@ -11,6 +11,7 @@
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -105,6 +106,64 @@ def resolve_asset(file):
     return upload_file(f)
 
 
+# ---------------------------------------------------------------- 制作包
+PACK_MEDIA = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".mp4", ".mov", ".webm", ".mkv", ".avi", ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac"}
+
+
+def load_pack(a):
+    """本机制作包（文件夹或 zip）：页面文字交给界面解析，界面说要哪些素材，只把这些传进素材库。"""
+    import tempfile
+    import zipfile
+    src = Path(str(a.get("path") or "").strip().strip('"'))
+    tmp = None
+    if src.is_file() and src.suffix.lower() == ".zip":
+        tmp = tempfile.TemporaryDirectory(prefix="h3pack_")
+        root = Path(tmp.name)
+        with zipfile.ZipFile(src) as z:
+            for info in z.infolist():
+                name = info.filename
+                if not info.flag_bits & 0x800:
+                    try:          # 不是 UTF-8 的名字 Python 按 cp437 读，Windows 自带压缩实际是 GBK；带 Unicode 路径字段的已经读对了
+                        name = name.encode("cp437").decode("gbk")
+                    except (UnicodeEncodeError, UnicodeDecodeError):
+                        pass
+                rel = Path(*[x for x in name.replace("\\", "/").split("/") if x not in ("", ".", "..")])
+                if info.is_dir() or not rel.parts or rel.parts[0] == "__MACOSX":
+                    continue
+                out = root / rel
+                out.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(info) as fi, open(out, "wb") as fo:
+                    shutil.copyfileobj(fi, fo)
+    elif src.is_dir():
+        root = src
+    else:
+        raise AppError("给制作包文件夹或 zip 的完整路径")
+    try:
+        pages, media = {}, []
+        for p in root.rglob("*"):
+            if not p.is_file() or any(x in ("node_modules", ".git") for x in p.parts):
+                continue
+            rel = p.relative_to(root).as_posix()
+            ext = p.suffix.lower()
+            if ext in (".html", ".htm") and p.stat().st_size < 16 * 1024 * 1024:
+                tx = p.read_text(encoding="utf-8-sig", errors="replace")
+                if "project-data" in tx:
+                    pages[rel] = tx
+            elif ext in PACK_MEDIA:
+                media.append(rel)
+        if not pages:
+            raise AppError("没找到制作包的分镜页：文件夹里要有带 dh-project-data 的 02 分镜列表页")
+        base = {"name": src.stem if tmp else src.name, "pages": pages, "media": media, "page": a.get("page") or "", "spath": str(src)}
+        need = ui("load_pack", {**base, "dry": True}, timeout=120) or {}
+        paths = {}
+        for rel in need.get("need") or []:
+            paths[rel] = resolve_asset(str(root / rel))["path"]
+        return ui("load_pack", {**base, "paths": paths}, timeout=120)
+    finally:
+        if tmp:
+            tmp.cleanup()
+
+
 # ---------------------------------------------------------------- 等任务
 def _hist():
     return ok(http("GET", "/api/history")).get("items") or []
@@ -178,11 +237,15 @@ TOOLS = [
     T("library_remove", "把素材从素材库挪进回收站（不删文件）。", {"paths": {"type": "array", "items": {"type": "string"}}}, ["paths"]),
     T("library_restore", "从回收站恢复素材。", {"paths": {"type": "array", "items": {"type": "string"}}}, ["paths"]),
     T("load_storyboard_md", "在人物替换页读入 FeiHou 分镜 md（按块分段生成）。传本机 md 文件路径，或直接传 text。", {"path": {"type": "string"}, "text": {"type": "string"}, "name": {"type": "string"}}),
+    T("load_production_pack", "在人物替换页读入制作包（小肥猴短剧 Skill 出的三页 HTML：资产清单 / 分镜列表 / 分镜提示词）。传本机制作包文件夹或 zip 的完整路径。"
+      "每个镜头用包里自己的参考图（references 的顺序 = <Picture 1…>），transition 接续 = 续写上一镜，硬切 = 重新生成；读完用 storyboard_md_set 勾选镜头（on 填镜头序号 n），再 generate。"
+      "连续剧有好几组时用 page 指定组文件夹（相对路径）。",
+      {"path": {"type": "string"}, "page": {"type": "string", "description": "连续剧：读哪一组（组文件夹的相对路径）"}}, ["path"]),
     T("storyboard_md_set", "分镜 md：on = 要跑的分镜编号列表；merge = 跑完是否合并成一个视频；current = 在提示词框里显示/编辑哪一块。",
       {"on": {"type": "array", "items": {"type": "integer"}}, "merge": {"type": "boolean"}, "current": {"type": "integer"}}),
     T("storyboard_md_exit", "退出分镜 md，提示词框恢复原样。"),
-    T("preview_generation", "按当前参数拼出要发给引擎的任务（不提交），并检查分窗口的提示词段数。", {"tab": TAB_P}),
-    T("generate", "按页面当前参数提交生成（等同于点「生成」；读入了分镜 md 时按勾选的块排队）。on_window_mismatch：分窗口提示词段数不对时怎么办——abort 报错（默认）、split 按 [Shot n] 自动拆、ignore 照样生成。wait=true 时等到生成完再返回。",
+    T("preview_generation", "按当前参数拼出要发给引擎的任务（不提交），并检查分窗口的提示词段数。auto_window 不为空 = 这次给引擎的显存一次跑不完，引擎会自动分窗口（窗口数、原因、重启引擎能给多少显存都在里面），提交前先告诉用户。", {"tab": TAB_P}),
+    T("generate", "按页面当前参数提交生成（等同于点「生成」；读入了分镜 md 时按勾选的块排队）。on_window_mismatch：分窗口提示词段数不对时怎么办——abort 报错（默认）、split 按 [Shot n] 自动拆、ignore 照样生成。wait=true 时等到生成完再返回。返回的 auto_window / warning：引擎会因为显存不够自动分窗口，要转告用户。",
       {"tab": TAB_P, "on_window_mismatch": {"type": "string", "enum": ["abort", "split", "ignore"]}, "wait": {"type": "boolean"}, "timeout_sec": {"type": "integer"}}),
     T("wait_for_jobs", "等任务跑完，返回成片路径或错误；超时就返回当前进度。", {"job_ids": {"type": "array", "items": {"type": "string"}}, "timeout_sec": {"type": "integer"}}, ["job_ids"]),
     T("cancel_job", "取消一个任务（正在跑或排队）。", {"job_id": {"type": "string"}}, ["job_id"]),
@@ -195,6 +258,12 @@ TOOLS = [
     T("face_fix", "对一条已完成的成片再修一次脸（新引擎）。", {"id": {"type": "string"}}, ["id"]),
     T("upscale_history_item", "把一条已完成的成片单独超分（不再生成，声音照搬），结果作为新的一条进历史。name：relayvsr（×2）/ relayvsr-x4 / seedvr2 / seedvr2-7b / seedvr2-7b-sharp，要模型目录里有对应模型。",
       {"id": {"type": "string"}, "name": {"type": "string", "enum": ["relayvsr", "relayvsr-x4", "seedvr2", "seedvr2-7b"]}}, ["id"]),
+    T("extend_history_item", "续写一条已完成的成片：拿它最后 tail 帧（39 约 1.6 秒 / 90 约 3.8 秒）的 latent 当开头往下生成 sec 秒，声音也接上；"
+      "结果是原片 + 续写接好的一整条，作为新的一条进历史（返回任务 id，用 wait_for_jobs 等）。可以逐块生成、看完尾帧再续下一块。"
+      "prompt 写接下来发生什么（不写就用原来的提示词）；pics=true 时原来的人物图照样当参考；audio=false 不接原片的声音；sound=none 不生成声音。",
+      {"id": {"type": "string"}, "prompt": {"type": "string"}, "sec": {"type": "number", "description": "续写多少秒，1–20，默认 5"},
+       "tail": {"type": "integer", "enum": [39, 90]}, "pics": {"type": "boolean"}, "audio": {"type": "boolean"},
+       "sound": {"type": "string", "enum": ["generate", "none"]}, "seed": {"type": "integer"}}, ["id"]),
     T("read_video_params", "读成片文件里记录的生成参数。", {"path": {"type": "string"}}, ["path"]),
     T("get_window_template", "长视频分窗口的改写规则模板（带这条视频的窗口时间），可以照着它把提示词改成 || 分段格式。", {"tab": TAB_P}),
     T("split_prompt_by_shots", "把页面提示词按 [Shot n] 自动拆成每个窗口一段（要先打开分窗口）。", {"tab": TAB_P}),
@@ -315,6 +384,8 @@ def call(name, a):
                 raise AppError("给 md 文件的完整路径，或直接传 text")
             text, nm = p.read_text(encoding="utf-8-sig"), nm or p.name
         return ui("load_md", {"name": nm or "storyboard.md", "text": text})
+    if name == "load_production_pack":
+        return load_pack(a)
     if name == "storyboard_md_set":
         return ui("md_set", {k: a.get(k) for k in ("on", "merge", "current")})
     if name == "storyboard_md_exit":
@@ -349,6 +420,9 @@ def call(name, a):
         return ok(http("POST", "/api/facefix", {"id": a["id"]}))
     if name == "upscale_history_item":
         return ok(http("POST", "/api/upscale", {"id": a["id"], "name": a.get("name") or "relayvsr"}))
+    if name == "extend_history_item":
+        params = {k: a[k] for k in ("prompt", "sec", "tail", "pics", "audio", "sound", "seed") if k in a}
+        return ok(http("POST", "/api/extend", {"id": a["id"], "params": params}))
     if name == "read_video_params":
         return ok(http("POST", "/api/meta", {"path": a["path"]}))
     if name == "get_window_template":

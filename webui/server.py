@@ -148,6 +148,9 @@ _TELA_PORT = [int(SETTINGS.get("tela_port") or 8765)]   # 这次 tela 实际监�
 ANNOUNCE_URL = os.environ.get("TELA_ANNOUNCE_URL") or "https://dl.fei-hou.net/h3-tela-studio-updates/announce/announce.json"
 ANNOUNCE_FILE = DATA / "announce_cache.json"
 ANNOUNCE = {"t": 0.0, "items": None, "lock": threading.Lock()}
+# 顶部广告条：和 API 站顶上那条同一份配置（站点后台的 promo_banner），10 分钟读一次
+PROMO_SITE = os.environ.get("TELA_PROMO_SITE") or "https://api.fei-hou.net"
+PROMO = {"t": 0.0, "data": None, "lock": threading.Lock()}
 
 
 def _ann_url(u):
@@ -178,6 +181,501 @@ def _ann_clean(raw):
                     "buttons": btns[:3], "start": str(it.get("start") or "")[:10], "end": str(it.get("end") or "")[:10],
                     "min_version": str(it.get("min_version") or ""), "max_version": str(it.get("max_version") or "")})
     return out[:20]
+
+
+def _promo_link(u):
+    u = str(u or "").strip()
+    if u.startswith("/") and not u.startswith("//"):
+        u = PROMO_SITE + u
+    return u if re.match(r"https?://[^\s<>\"']+$", u) else ""
+
+
+PROMO_FILE = DATA / "promo.json"                  # 上次读到的广告，启动时先拿它顶上，不用等网站
+
+
+def promo_banner():
+    """API 站的 promo_banner，整理成界面能直接用的样子。手上有就马上给（过期了后台刷新），第一次才等网站。"""
+    if PROMO["data"] is None:
+        try:
+            PROMO["data"] = json.loads(PROMO_FILE.read_text("utf-8"))
+        except (OSError, ValueError):
+            pass
+    if time.time() - PROMO["t"] > 600 and not PROMO["lock"].locked():
+        if PROMO["data"] is None:
+            _promo_refresh()
+        else:
+            PROMO["t"] = time.time()
+            threading.Thread(target=_promo_refresh, daemon=True).start()
+    return dict(PROMO["data"] or {"enabled": False, "cards": []})
+
+
+def _promo_refresh():
+    with PROMO["lock"]:
+        PROMO["t"] = time.time()
+        if True:
+            try:
+                req = urllib.request.Request(PROMO_SITE + "/api/status", headers={"User-Agent": "FeiHou-H3-tela-Studio/1.0", "Accept": "application/json"})
+                with urllib.request.urlopen(req, timeout=6) as r:
+                    pb = (json.loads(r.read(4 << 20).decode("utf-8-sig")).get("data") or {}).get("promo_banner") or {}
+                if isinstance(pb, str):
+                    pb = json.loads(pb or "{}")
+                cards = []
+                for c in pb.get("cards") or []:
+                    if not isinstance(c, dict) or not str(c.get("title") or "").strip():
+                        continue
+                    link = _promo_link(c.get("link"))
+                    cards.append({k: str(c.get(k) or "")[:80] for k in ("title", "tag", "detail", "icon", "tone", "style")} | {"link": link})
+                PROMO["data"] = {"enabled": bool(pb.get("enabled")) and bool(cards), "version": str(pb.get("version") or ""), "label": str(pb.get("label") or "")[:40],
+                                 "button_text": str(pb.get("button_text") or "")[:20], "button_link": _promo_link(pb.get("button_link")), "cards": cards[:6]}
+                try:
+                    PROMO_FILE.write_text(json.dumps(PROMO["data"], ensure_ascii=False), "utf-8")
+                except OSError:
+                    pass
+            except Exception:
+                PROMO["t"] = time.time() - 480            # 出错 2 分钟后再试
+
+
+# ---- 广告条样式：API 站首页真正加载的样式表里，抽出横幅（promo-banner）用到的规则原样拿来用。
+#      Studio 的标记和网站那条横幅一样（同样的 class），平台改了横幅的样式、动画，这里跟着变。
+# Studio 里横幅标记用到的全部 class（照 API 站首页页头里那条横幅的标记，去掉了关闭按钮）
+PB_PROMO_SECTION = "promo-banner pointer-events-auto relative flex min-h-14 items-center gap-3 py-1.5 pr-10 pl-3 text-xs sm:pl-4 xl:gap-5 xl:pl-6"
+PB_PROMO_EYEBROW = "promo-banner__eyebrow shrink-0 hidden xl:inline-flex"
+PB_PROMO_OFFERS = "promo-banner__offers no-scrollbar flex min-w-0 flex-1 items-stretch overflow-x-auto"
+PB_PROMO_TEXTCOL = "flex min-w-0 flex-col items-start"
+PB_PROMO_HEAD = "flex items-center gap-1.5"
+PB_PROMO_TITLE = "text-[0.8125rem] leading-5 font-semibold"
+PB_PROMO_CTA = ("group/button items-center justify-center border border-transparent bg-clip-padding font-medium whitespace-nowrap transition-all outline-none select-none "
+             "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none "
+             "disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 "
+             "dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 bg-primary text-primary-foreground [a]:hover:bg-primary/80 h-7 gap-1 "
+             "rounded-md text-[0.8rem] in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 "
+             "[&_svg:not([class*='size-'])]:size-3.5 promo-banner__cta shrink-0 px-3.5 hidden lg:inline-flex")
+PB_PROMO_EXTRA = ("promo-banner__aurora promo-banner__offer promo-banner__offer-button promo-banner__offer-icon promo-banner__offer-tag promo-banner__offer-price "
+               "promo-banner__offer-detail size-3.5 size-4 dark")
+PB_PROMO_TONES = ("gold", "rose", "violet", "teal", "video", "agent", "banana")
+PB_ALLOWED = set(" ".join([PB_PROMO_SECTION, PB_PROMO_EYEBROW, PB_PROMO_OFFERS, PB_PROMO_TEXTCOL, PB_PROMO_HEAD, PB_PROMO_TITLE, PB_PROMO_CTA, PB_PROMO_EXTRA]).split()) \
+    | {"promo-banner__offer-button--" + t for t in PB_PROMO_TONES}
+
+PB_ROOTISH = re.compile(r"^\s*(:root|:host|html|\.dark|:root\.dark|html\.dark)\s*$")
+PB_CLS = re.compile(r"\.((?:\\[0-9a-fA-F]{1,6}\s?|\\.|[\w\-])+)")
+
+
+def _pb_unesc(s):
+    s = re.sub(r"\\([0-9a-fA-F]{1,6})\s?", lambda m: chr(int(m.group(1), 16)), s)
+    return re.sub(r"\\(.)", r"\1", s)
+
+
+def _css_parse(css, i=0):
+    """把 CSS 拆成 [(prelude, body_or_children)]：块状 at-rule（@media/@supports/@layer/@container）递归，其余块原样。"""
+    out, n = [], len(css)
+    while i < n:
+        j, depth, buf_start = i, 0, i
+        # 读到下一个 { 或 ; 或 }（跳过字符串和注释）
+        while j < n:
+            c = css[j]
+            if c == "\\":
+                j += 2; continue
+            if c == "/" and css.startswith("/*", j):
+                j = css.find("*/", j + 2); j = n if j < 0 else j + 2; continue
+            if c in "\"'":
+                k = j + 1
+                while k < n and css[k] != c:
+                    k += 2 if css[k] == "\\" else 1
+                j = k + 1; continue
+            if c in "{;}":
+                break
+            j += 1
+        if j >= n:
+            break
+        prelude = re.sub(r"/\*.*?\*/", "", css[buf_start:j], flags=re.S).strip()
+        if css[j] == "}":
+            return out, j + 1
+        if css[j] == ";":
+            i = j + 1; continue
+        # 块
+        if re.match(r"@(media|supports|layer|container|scope|document)\b", prelude):
+            kids, i = _css_parse(css, j + 1)
+            out.append((prelude, kids))
+            continue
+        k, depth = j + 1, 1
+        while k < n and depth:
+            c = css[k]
+            if c == "\\":
+                k += 2; continue
+            if c in "\"'":
+                q = k + 1
+                while q < n and css[q] != c:
+                    q += 2 if css[q] == "\\" else 1
+                k = q + 1; continue
+            if c == "/" and css.startswith("/*", k):
+                k = css.find("*/", k + 2); k = n if k < 0 else k + 2; continue
+            depth += c == "{"
+            depth -= c == "}"
+            k += 1
+        out.append((prelude, css[j + 1:k - 1]))
+        i = k
+    return out, n
+
+
+def _pb_split_sel(prelude):
+    parts, depth, cur = [], 0, ""
+    for c in prelude:
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        if c == "," and depth == 0:
+            parts.append(cur); cur = ""
+        else:
+            cur += c
+    parts.append(cur)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _pb_vars_only(body):
+    decls = [d.strip() for d in re.split(r";(?![^(]*\))", body) if d.strip().startswith("--")]
+    return ";".join(decls)
+
+
+def _css_pick(nodes, scope):
+    """留下只用到横幅 class 的规则；:root/.dark 的变量挪到 scope 上。"""
+    out = []
+    for pre, body in nodes:
+        if isinstance(body, list):
+            kids = _css_pick(body, scope)
+            if not kids:
+                continue
+            if pre.startswith("@layer"):
+                out += kids          # 拆掉 @layer：和 Studio 自己的样式平级，靠选择器本身分高下
+            else:
+                out.append(f"{pre}{{{''.join(kids)}}}")
+            continue
+        if pre.startswith("@property"):
+            out.append(f"{pre}{{{body}}}"); continue
+        if pre.startswith("@keyframes") or pre.startswith("@-webkit-keyframes"):
+            if "promo" in pre:
+                out.append(f"{pre}{{{body}}}")
+            continue
+        if pre.startswith("@"):
+            continue
+        keep, root = [], []
+        for s in _pb_split_sel(pre):
+            if PB_ROOTISH.match(s):
+                root.append(scope + (".dark" if "dark" in s else ""))
+                continue
+            names = {_pb_unesc(m) for m in PB_CLS.findall(re.sub(r"\[[^\]]*\]", "", s.replace("\\[", "\0").replace("\\]", "\1")).replace("\0", "\\[").replace("\1", "\\]"))}
+            if names - {"dark"} and names <= PB_ALLOWED and not re.search(r"(^|[\s>+~])(html|body)\b", s):
+                keep.append(s)
+        if keep:
+            out.append(f"{','.join(keep)}{{{body}}}")
+        if root:
+            v = _pb_vars_only(body)
+            if v:
+                out.append(f"{','.join(dict.fromkeys(root))}{{{v}}}")
+    return out
+
+
+def _css_extract(css_texts, scope=".fh-promo"):
+    rules = []
+    for t in css_texts:
+        rules += _css_pick(_css_parse(t)[0], scope)
+    return "\n".join(rules)
+
+
+PROMO_CSS = {"t": 0.0, "key": "", "css": "", "lock": threading.Lock()}
+PROMO_CSS_FILE = DATA / "promo_site.css"          # 上次从网站抽到的，网站打不开时用
+PROMO_CSS_BUNDLED = STATIC / "promo_site.css"     # 随安装包带的一份，第一次也打不开网站时用
+
+
+def promo_css():
+    """马上返回手上已有的样式（内存 → 上次抽到的 → 安装包自带），过期了就在后台线程里去网站刷新，不让界面等。"""
+    if not PROMO_CSS["css"]:
+        for f in (PROMO_CSS_FILE, PROMO_CSS_BUNDLED):
+            try:
+                PROMO_CSS["css"] = f.read_text("utf-8"); break
+            except OSError:
+                pass
+    if time.time() - PROMO_CSS["t"] > 600 and not PROMO_CSS["lock"].locked():
+        PROMO_CSS["t"] = time.time()
+        threading.Thread(target=_promo_css_refresh, daemon=True).start()
+    return PROMO_CSS["css"]
+
+
+def _promo_css_refresh():
+    with PROMO_CSS["lock"]:
+        try:
+            ua = {"User-Agent": "FeiHou-H3-tela-Studio/1.0"}
+            with urllib.request.urlopen(urllib.request.Request(PROMO_SITE + "/", headers=ua), timeout=8) as r:
+                home = r.read(2 << 20).decode("utf-8", "replace")
+            hrefs = list(dict.fromkeys(re.findall(r'<link[^>]+href="([^"]+\.css[^"]*)"', home)))
+            key = "|".join(hrefs)
+            if not hrefs:
+                raise RuntimeError("首页里没找到样式表")
+            if key != PROMO_CSS["key"] or not PROMO_CSS["css"]:      # 样式表文件名带哈希，没变就不用重新下
+                texts = []
+                for h in hrefs:
+                    u = h if h.startswith("http") else PROMO_SITE + ("" if h.startswith("/") else "/") + h
+                    with urllib.request.urlopen(urllib.request.Request(u, headers=ua), timeout=20) as r:
+                        texts.append(r.read(16 << 20).decode("utf-8", "replace"))
+                css = _css_extract(texts)
+                if "promo-banner" not in css:
+                    raise RuntimeError("样式表里没找到横幅的规则")
+                PROMO_CSS.update(key=key, css=css)
+                try:
+                    PROMO_CSS_FILE.write_text(css, "utf-8")
+                except OSError:
+                    pass
+        except Exception:
+            PROMO_CSS["t"] = time.time() - 480            # 出错 2 分钟后再试
+
+
+# ---------------------------------------------------------------- 制作包 / 分镜 md：后台直接读本机文件
+# 用 Windows 原生选择框选（浏览器的文件夹选择每次都要弹「是否允许查看文件」），记下路径，重启后还能再读
+PICKER_PS = r"""# 原生选择框：文件夹用新式（IFileOpenDialog + FOS_PICKFOLDERS），文件用 OpenFileDialog。结果以 UTF-8 的 base64 输出，避免中文乱码
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; FormBorderStyle = 'None'; StartPosition = 'CenterScreen'; Width = 1; Height = 1; Opacity = 0 }
+$owner.Show(); $owner.Activate()
+$out = ''
+if ($Kind -eq 'dir') {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class FhFolderPicker {
+  [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")] class FileOpenDialogRCW { }
+  [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IFileDialog {
+    [PreserveSig] int Show(IntPtr parent);
+    void SetFileTypes(uint c, IntPtr spec);
+    void SetFileTypeIndex(uint i);
+    void GetFileTypeIndex(out uint i);
+    void Advise(IntPtr e, out uint cookie);
+    void Unadvise(uint cookie);
+    void SetOptions(uint fos);
+    void GetOptions(out uint fos);
+    void SetDefaultFolder(IShellItem si);
+    void SetFolder(IShellItem si);
+    void GetFolder(out IShellItem si);
+    void GetCurrentSelection(out IShellItem si);
+    void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string n);
+    void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string n);
+    void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string t);
+    void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string t);
+    void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string t);
+    void GetResult(out IShellItem si);
+  }
+  [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IShellItem {
+    void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+    void GetParent(out IShellItem si);
+    void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+  }
+  public static string Pick(IntPtr owner, string title) {
+    IFileDialog d = (IFileDialog)new FileOpenDialogRCW();
+    uint o; d.GetOptions(out o);
+    d.SetOptions(o | 0x20 | 0x40);           // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+    if (!string.IsNullOrEmpty(title)) d.SetTitle(title);
+    if (d.Show(owner) != 0) return "";       // 取消
+    IShellItem si; d.GetResult(out si);
+    string p; si.GetDisplayName(0x80058000, out p);   // SIGDN_FILESYSPATH
+    return p ?? "";
+  }
+}
+'@
+  $out = [FhFolderPicker]::Pick($owner.Handle, $Title)
+} else {
+  $d = New-Object System.Windows.Forms.OpenFileDialog
+  $d.Title = $Title
+  $d.Filter = '分镜 md 或制作包 zip (*.md;*.markdown;*.txt;*.zip)|*.md;*.markdown;*.txt;*.zip|所有文件 (*.*)|*.*'
+  if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $out = $d.FileName }
+}
+$owner.Close()
+[Console]::Out.Write('PICK:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($out)))
+"""
+PACK_MEDIA_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".mp4", ".mov", ".webm", ".mkv", ".avi", ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac"}
+PICK_LOCK = threading.Lock()
+
+
+def native_pick(kind, title):
+    """弹 Windows 原生选择框，返回选中的路径；取消返回空串。"""
+    import base64
+    src = f"$Kind = '{'dir' if kind == 'dir' else 'file'}'; $Title = '{str(title).replace(chr(39), '')}'\n" + PICKER_PS
+    enc = base64.b64encode(src.encode("utf-16-le")).decode()
+    with PICK_LOCK:                                    # 一次只开一个
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc],
+                           capture_output=True, timeout=1800, creationflags=0x08000000)
+    m = re.search(rb"PICK:([A-Za-z0-9+/=]*)", r.stdout or b"")
+    if not m:
+        raise RuntimeError("打不开选择框：" + (r.stderr or b"").decode("gbk", "replace").strip()[-200:])
+    return base64.b64decode(m.group(1)).decode("utf-8")
+
+
+def pack_read(path):
+    """读制作包（文件夹或 zip）：返回分镜页的文字和素材清单；md / txt 直接返回文字。"""
+    import zipfile
+    src = Path(str(path or "").strip().strip('"'))
+    if src.is_file() and src.suffix.lower() in (".md", ".markdown", ".txt"):
+        if src.stat().st_size > 8 << 20:
+            raise RuntimeError("这个 md 太大了（超过 8 MB）")
+        return {"name": src.name, "md": src.read_text("utf-8-sig", errors="replace")}
+    if src.is_file() and src.suffix.lower() == ".zip":
+        st = src.stat()
+        root = CACHE / "packs" / hashlib.md5(f"{src.resolve()}|{st.st_size}|{st.st_mtime}".encode("utf-8")).hexdigest()[:16]
+        if not (root / ".ok").is_file():
+            shutil.rmtree(root, ignore_errors=True)
+            root.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(src) as z:
+                for info in z.infolist():
+                    name = info.filename
+                    if not info.flag_bits & 0x800:
+                        try:          # Windows 自带压缩的中文名是 GBK，Python 按 cp437 读进来
+                            name = name.encode("cp437").decode("gbk")
+                        except (UnicodeEncodeError, UnicodeDecodeError):
+                            pass
+                    rel = Path(*[x for x in name.replace("\\", "/").split("/") if x not in ("", ".", "..")])
+                    if info.is_dir() or not rel.parts or rel.parts[0] == "__MACOSX":
+                        continue
+                    out = root / rel
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    with z.open(info) as fi, open(out, "wb") as fo:
+                        shutil.copyfileobj(fi, fo)
+            (root / ".ok").write_text("ok")
+        name = src.stem
+    elif src.is_dir():
+        root, name = src, src.name
+    else:
+        raise RuntimeError("找不到这个制作包：" + str(src))
+    pages, media, n = {}, [], 0
+    for p in root.rglob("*"):
+        n += 1
+        if n > 20000:
+            raise RuntimeError("文件夹里文件太多，选制作包本身的文件夹")
+        if not p.is_file() or any(x in ("node_modules", ".git") for x in p.parts):
+            continue
+        rel = p.relative_to(root).as_posix()
+        ext = p.suffix.lower()
+        if ext in (".html", ".htm") and p.stat().st_size < 16 << 20:
+            tx = p.read_text("utf-8-sig", errors="replace")
+            if "project-data" in tx:
+                pages[rel] = tx
+        elif ext in PACK_MEDIA_EXT:
+            media.append(rel)
+    if not pages:
+        raise RuntimeError("没找到制作包的分镜页：文件夹里要有带 dh-project-data 的 02 分镜列表页")
+    return {"name": name, "root": str(root), "pages": pages, "media": media}
+
+
+PACK_DATA_RE = re.compile(r'(<script[^>]*\bid="(?:dh|mv)-project-data"[^>]*>)(.*?)(</script>)', re.S)
+
+
+def _pack_apply(html, edits, title):
+    """改一页 html 里 project-data 的提示词。返回 (新 html, 改了几镜, 冲突说明)；这一页不是同一个项目返回 (None, 0, '')。"""
+    m = PACK_DATA_RE.search(html)
+    if not m:
+        return None, 0, ""
+    data = json.loads(m.group(2))
+    if str(data.get("title") or "") != title or not isinstance(data.get("shots"), list):
+        return None, 0, ""
+    shots, n, bad = data["shots"], 0, []
+    for e in edits:
+        i = int(e.get("index", -1))
+        s = shots[i] if 0 <= i < len(shots) else None
+        if not isinstance(s, dict) or str(s.get("id") or i + 1) != str(e.get("id")):
+            return None, 0, f"制作包在外面改过了（第 {i + 1} 镜对不上），先点「重新读取」再写回"
+        field = "prompt_zh" if e.get("field") != "prompt" else "prompt"
+        if str(s.get(field) or "") != str(e.get("old") or ""):
+            bad.append(str(e.get("id")))
+            continue
+        s[field] = str(e.get("text") or "")
+        n += 1
+    if bad:
+        return None, 0, f"这些镜头的提示词在外面也改过了：{'、'.join(bad[:5])}。先点「重新读取」再改，免得把外面的修改盖掉"
+    if not n:
+        return html, 0, ""
+    if isinstance(data.get("revision"), int):
+        data["revision"] += 1                      # 版本号加一，画布那边导入时能认出是新的
+    js = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    return html[:m.start(2)] + js + html[m.end(2):], n, ""
+
+
+def pack_writeback(path, title, edits):
+    """把改过的提示词写回制作包：文件夹里改所有带同一项目数据的页面；zip 重新打包。原文件先备份。"""
+    import zipfile
+    src = Path(str(path or "").strip().strip('"'))
+    if not edits:
+        raise RuntimeError("没有改过的提示词")
+    bk = CACHE / "pack_backup" / time.strftime("%Y%m%d_%H%M%S")
+    pages = 0
+    if src.is_dir():
+        changed = []
+        for p in sorted(src.rglob("*.htm*")):
+            if not p.is_file() or p.stat().st_size > 16 << 20:
+                continue
+            raw = p.read_bytes()
+            try:
+                tx = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                continue
+            if "project-data" not in tx:
+                continue
+            new, n, err = _pack_apply(tx, edits, title)
+            if err:
+                raise RuntimeError(err)
+            if new is not None and n:
+                changed.append((p, raw, new))
+        if not changed:
+            raise RuntimeError("没找到这个制作包的页面（标题对不上），先点「重新读取」")
+        for p, raw, new in changed:                 # 全部检查过再写，免得写一半
+            (bk / p.relative_to(src)).parent.mkdir(parents=True, exist_ok=True)
+            (bk / p.relative_to(src)).write_bytes(raw)
+            p.write_bytes(("\ufeff" if raw.startswith(b"\xef\xbb\xbf") else "").encode("utf-8") + new.encode("utf-8"))
+        pages = len(changed)
+    elif src.is_file() and src.suffix.lower() == ".zip":
+        with zipfile.ZipFile(src) as z:
+            infos = z.infolist()
+            blobs = {}
+            for info in infos:
+                if info.is_dir() or not info.filename.lower().endswith((".html", ".htm")) or info.file_size > 16 << 20:
+                    continue
+                raw = z.read(info)
+                tx = raw.decode("utf-8-sig", errors="replace")
+                if "project-data" not in tx:
+                    continue
+                new, n, err = _pack_apply(tx, edits, title)
+                if err:
+                    raise RuntimeError(err)
+                if new is not None and n:
+                    blobs[info.filename] = ("\ufeff" if raw.startswith(b"\xef\xbb\xbf") else "").encode("utf-8") + new.encode("utf-8")
+            if not blobs:
+                raise RuntimeError("没找到这个制作包的页面（标题对不上），先点「重新读取」")
+            bk.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, bk / src.name)
+            tmp = src.with_name(src.name + ".tmp")
+            with zipfile.ZipFile(tmp, "w") as zo:
+                for info in infos:
+                    data = blobs.get(info.filename)
+                    zo.writestr(info, data if data is not None else z.read(info), compress_type=info.compress_type)
+        os.replace(tmp, src)
+        pages = len(blobs)
+    else:
+        raise RuntimeError("找不到这个制作包：" + str(src))
+    log(f"制作包写回：{src.name} · {len(edits)} 镜提示词 · {pages} 个页面（原文件备份在 {bk}）")
+    return {"pages": pages, "shots": len(edits), "backup": str(bk)}
+
+
+def import_input(p: Path):
+    """本机文件放进素材库（和上传一样：一模一样的文件不存两份）。"""
+    data = p.read_bytes()
+    same = find_same_input(data, kind_of(p.name))
+    if same:
+        same["created"] = time.time()
+        return same
+    dst = INPUTS / f"{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}{p.suffix.lower() or '.bin'}"
+    dst.write_bytes(data)
+    item = register_input(dst, p.name, kind_of(p.name))
+    item["sha"] = hashlib.sha256(data).hexdigest()
+    return item
 
 
 def announcements():
@@ -1702,6 +2200,15 @@ def mark_bad(path):
         pass
 
 
+def unmark_bad(path):
+    s = bad_ckpts()
+    if Path(str(path)).name in s:
+        try:
+            BAD_FILE.write_text(json.dumps(sorted(s - {Path(str(path)).name}), ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+
+
 def bad_msg(path):
     return (f"tela 读不了这个主模型：{Path(path).name}。tela 只能加载剪枝版（文件名一般带 pruned），这个是未剪枝的，只能在 ComfyUI 里用。"
             "请在「模型」里换一个带 pruned 的。")
@@ -2153,7 +2660,10 @@ def scan_models():
             low = rel.lower()
             if not any(k in low for k in ("h3", "minimax", "viggle", "dasiwa")) or "music3" in low:
                 continue
-            ckpts.append({"path": str(p), "name": p.name, "rel": rel, "gb": round(p.stat().st_size / 2**30, 1), "bad": p.name in bad or ckpt_unreadable(p)})
+            if re.search(r"roformer|melband|vae|umt5|t5xxl|clip_|text_enc", p.name, re.I):     # 和主模型放在同一个文件夹里的音频分离、VAE、文本编码器，不是主模型
+                continue
+            # 旧版（2.8 及以前）在 VAE、LoRA 等别的文件缺权重时也会把主模型记成不支持；文件头是剪枝版的就不信那条旧记录
+            ckpts.append({"path": str(p), "name": p.name, "rel": rel, "gb": round(p.stat().st_size / 2**30, 1), "bad": ckpt_unreadable(p) or (p.name in bad and not is_pruned(p))})
     loras, more = [], []      # more：名字看不出是 H3 的，放在「更多 LoRA」里让用户自己选
     lr = m / "loras"
     if lr.is_dir():
@@ -2421,6 +2931,87 @@ def vram_note(info):
     return f"显存上限 {gb(info['budget_mb'])}（{head}，够用）"
 
 
+def proc_vram_mb():
+    """Windows 性能计数器「GPU Process Memory」：每个进程占了多少专用显存（MB），{pid: mb}；读不到返回 None。
+    nvidia-smi 在 Windows 上拿不到单个进程的显存，这个能，tela 在跑的时候也能分清哪些是它的、哪些是别的程序的。"""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        pdh = ctypes.WinDLL("pdh")
+
+        class VAL(ctypes.Structure):
+            _fields_ = [("CStatus", wintypes.DWORD), ("large", ctypes.c_longlong)]
+
+        class ITEM(ctypes.Structure):
+            _fields_ = [("name", ctypes.c_wchar_p), ("val", VAL)]
+
+        hq, hc = ctypes.c_void_p(), ctypes.c_void_p()
+        if pdh.PdhOpenQueryW(None, None, ctypes.byref(hq)):
+            return None
+        try:
+            if pdh.PdhAddEnglishCounterW(hq, r"\GPU Process Memory(*)\Dedicated Usage", None, ctypes.byref(hc)):
+                return None
+            if pdh.PdhCollectQueryData(hq):
+                return None
+            size, count = wintypes.DWORD(0), wintypes.DWORD(0)
+            pdh.PdhGetFormattedCounterArrayW(hc, 0x400, ctypes.byref(size), ctypes.byref(count), None)   # PDH_FMT_LARGE
+            if not size.value:
+                return None
+            buf = (ctypes.c_byte * size.value)()
+            if pdh.PdhGetFormattedCounterArrayW(hc, 0x400, ctypes.byref(size), ctypes.byref(count), buf):
+                return None
+            items = ctypes.cast(buf, ctypes.POINTER(ITEM))
+            out = {}
+            for i in range(count.value):
+                m = re.match(r"pid_(\d+)_", items[i].name or "")
+                if m:
+                    out[int(m.group(1))] = out.get(int(m.group(1)), 0) + items[i].val.large // (1 << 20)
+            return out
+        finally:
+            pdh.PdhCloseQuery(hq)
+    except Exception:
+        return None
+
+
+VRAM_NOW = {}     # 现在的显存情况：别的程序占多少、tela 自己占多少、按现在的占用重启 tela 能给它多少（后台每 10 秒量一次）
+
+
+def vram_now_update():
+    used = GPU.get("mem_used")
+    if used is None or not GPUS:
+        return
+    tela_mb, alive = None, TELA.alive()
+    if alive:
+        per = proc_vram_mb()
+        pid = getattr(TELA.proc, "pid", None)
+        if per is None or pid is None:
+            VRAM_NOW.clear()            # 分不清哪些是 tela 的：不估
+            return
+        tela_mb = per.get(pid, 0)
+    others = max(0, used - (tela_mb or 0))
+    plan = vram_plan(others)[1]
+    VRAM_NOW.clear()
+    VRAM_NOW.update(at=time.time(), used_mb=used, tela_mb=tela_mb, others_mb=others, would_mb=plan.get("budget_mb"),
+                    setting=plan.get("setting"), total_mb=plan.get("total_mb"))
+
+
+def vram_view():
+    """给界面和 AI 的显存情况：这次 tela 实际拿到的上限（在跑时是启动时定死的），和现在重启能给多少。"""
+    alive = TELA.alive()
+    last = VRAM_LAST if alive else {}
+    now = dict(VRAM_NOW) if VRAM_NOW and time.time() - VRAM_NOW.get("at", 0) < 60 else {}
+    budget = last.get("budget_mb") if alive else now.get("would_mb")
+    if alive and last and not last.get("budget_mb"):
+        budget = None                                              # 启动时没传上限（不限制）
+    v = {"alive": alive, "setting": str(SETTINGS.get("vram_budget") or "auto").lower(), "total_mb": _gpu_total_mb() or None,
+         "budget_mb": budget, "others_at_start_mb": last.get("others_mb") if alive else None,
+         "others_now_mb": now.get("others_mb"), "tela_now_mb": now.get("tela_mb"), "would_mb": now.get("would_mb")}
+    v["restart_gain_mb"] = (now["would_mb"] - budget) if alive and budget and now.get("would_mb") else 0
+    return v
+
+
 def gpu_index():
     """设置里选的显卡编号（nvidia-smi 的顺序）；没选或那块卡不在了就用第一块。"""
     g = str(SETTINGS.get("gpu") or "")
@@ -2428,7 +3019,14 @@ def gpu_index():
 
 
 def gpu_sampler():
+    k = 0
     while True:
+        k += 1
+        if k % 5 == 1:
+            try:
+                vram_now_update()
+            except Exception:
+                pass
         try:
             r = run(["nvidia-smi", "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,driver_version",
                      "--format=csv,noheader,nounits"], timeout=10)
@@ -2738,7 +3336,8 @@ class TelaServe:
                     self.state = "error"
                     lines = self.lines_since(getattr(self, "launch_seq", 0))      # 只看这次启动后 tela 自己说的话，不含启动命令
                     tail = lines[-3:]
-                    if any("no tensor" in x for x in tail):
+                    if any("no tensor" in x and Path(str(checkpoint)).name.lower() in x.lower() for x in tail):
+                        # tela 报的是「某文件: no tensor xxx」，缺的可能在 VAE / 文本编码器 / LoRA 里，只有缺在主模型自己身上才记成不支持
                         mark_bad(checkpoint)
                         self.error = bad_msg(checkpoint)
                     else:
@@ -2770,6 +3369,7 @@ class TelaServe:
             if self.fetch_health().get("ready"):
                 with self.lock:
                     self.state = "ready"
+                unmark_bad(checkpoint)
                 return True
             time.sleep(1)
         with self.lock:
@@ -2879,6 +3479,7 @@ class TelaServe:
                         return {"ok": False, "error": f"连续 10 秒连不上 tela 了，但它还在运行（{e}）。它可能卡住了：取消任务，点状态条里的释放按钮，再生成一次"}
                     continue
                 miss = 0
+                auto_win_scan(job)
                 p = st.get("progress")
                 if isinstance(p, (int, float)) and not isinstance(p, bool):
                     job["tela_pct"] = int(p)
@@ -3060,6 +3661,28 @@ def calib_running(lines):
     return start > done
 
 
+AUTO_WIN_RE = re.compile(r"auto-windowing enabled \(single-pass needs ~([\d.]+) GiB > ([\d.]+) GiB VRAM budget; (\d+) windows of (\d+)f")
+
+
+def auto_win_scan(job):
+    """tela 显存不够、自己把这条分成了几个窗口：它只在日志里警告一句。读到了记进任务（界面、历史、AI 都看得到）。"""
+    if job.get("auto_win") or job.get("log_start") is None:
+        return
+    seq = job.get("_aw_seq") or job["log_start"]
+    lines = TELA.lines_since(seq)
+    job["_aw_seq"] = TELA.log_seq
+    for line in lines:
+        m = AUTO_WIN_RE.search(line)
+        if m:
+            need, bud, n, wf = float(m.group(1)), float(m.group(2)), int(m.group(3)), int(m.group(4))
+            v = vram_view()
+            job["auto_win"] = {"n": n, "win_frames": wf, "need_gb": need, "budget_gb": bud,
+                               "others_gb": round((VRAM_LAST.get("others_mb") or 0) / 1024, 1) if VRAM_LAST.get("others_mb") is not None else None,
+                               "restart_gain_gb": round(v["restart_gain_mb"] / 1024, 1) if v.get("restart_gain_mb") else 0}
+            log(f"显存不够，tela 自动把这条分成了 {n} 个窗口（一次跑完要约 {need:.1f} GB，这次只给了它 {bud:.1f} GB）")
+            return
+
+
 def win_from_log(lines, prev=None):
     """分窗口生成时 tela 打的日志，两种跑法：
       phase=seq   一个窗口接一个窗口跑：window_step phase=seq window=2/3 step=1/6 ms=…
@@ -3207,6 +3830,7 @@ def blur_ref(video, setting, jid, job=None):
 # ---------------------------------------------------------------- 分镜 md：原片直出、合并
 
 CHAINS = {}          # 一次分镜 md 的各块成片：{chain_id: {块序号: 成片路径}}
+CHAIN_TAIL = 39      # 制作包「接续」镜头从上一镜结尾拿多少帧当开头（带声音续写时 tela 只认 39 + 51k）
 
 
 def merge_videos(files, out, keeps=None):
@@ -3262,21 +3886,26 @@ def chain_done(job):
     if not cid:
         return
     outs = CHAINS.setdefault(cid, {})
-    what = "按镜头分段" if ch.get("shots") else "分镜 md"
+    what = "按镜头分段" if ch.get("shots") else "制作包" if ch.get("pack") else "分镜 md"
     if job.get("status") == "done" and job.get("out") and Path(job["out"]).is_file():
         try:
             keep = float(ch.get("keep") or 0) or None
         except (TypeError, ValueError):
             keep = None
-        outs[int(ch.get("index") or 0)] = (job["out"], keep)
+        idx = int(ch.get("index") or 0)
+        outs[idx] = (job["out"], keep)
+        if ch.get("cont") and job.get("extend"):
+            outs.pop(idx - 1, None)          # 接续镜头的成片里已经有上一镜了
     if not ch.get("last"):
         return
     CHAINS.pop(cid, None)
     total = int(ch.get("total") or 0)
+    if (ch.get("pack") or ch.get("cont_any")) and ch.get("merge") and total > 1 and len(outs) == 1 and not job.get("cancel"):
+        log(f"{what}：镜头都是接续上来的，最后一镜的成片就是整条，不用再合并")
     if not ch.get("merge") or job.get("cancel") or len(outs) < 2:
         return
     files, keeps = [outs[i][0] for i in sorted(outs)], [outs[i][1] for i in sorted(outs)]
-    if len(files) < total:
+    if len(files) < total and not (ch.get("pack") or ch.get("cont_any")):          # 接续的段会吃掉上一段，段数本来就少
         log(f"{what}：{total} 段里有 {total - len(files)} 段没有成片，合并结果里会缺这些段")
     t0 = time.time()
     out = new_output(".mp4")
@@ -3697,6 +4326,23 @@ def run_job(job):
             req["options"] = list(req["options"]) + [f"refmod={tgt}:{st:g}:{cp}"]
     if job.get("extras"):
         req = apply_extras(job, req, inp)
+    ch0 = job.get("chain") or {}
+    if ch0.get("cont"):
+        # 制作包的「接续」镜头 / 分镜 md 的 @continue、@relay 块：上一段的成片结尾当开头续写，出片是上一段 + 这一段接好的一整条
+        if not tela_caps().get("extend"):
+            raise RuntimeError("现在的 tela 内核不支持续写，接续镜头跑不了：把这一镜改成硬切，或更新内核")
+        prev = (CHAINS.get(ch0.get("id")) or {}).get(int(ch0.get("index") or 0) - 1)
+        if not prev or not Path(prev[0]).is_file():
+            raise RuntimeError("这一镜要接续上一镜，但上一镜没有出片（失败或取消了）。先把上一镜跑出来，或把这一镜改成硬切")
+        pm = probe(prev[0])
+        pdur = float(pm.get("duration") or 0)
+        if pdur * 24 < CHAIN_TAIL + 2:
+            raise RuntimeError(f"上一镜只有 {pdur:.1f} 秒，比接续长度（{CHAIN_TAIL} 帧）还短，接不上")
+        # 锁原片声音（forced）时 tela 不让续写再带上一段的声音：声音本来就照搬参考视频，前后是连着的
+        aud = str(req.get("audio") or "")
+        job["extend"] = {"src": prev[0], "tail": CHAIN_TAIL, "audio": bool(pm.get("audio")) and aud != "none" and not aud.startswith("forced"), "dur": pdur}
+        if int(req.get("frames") or 0) <= CHAIN_TAIL:
+            raise RuntimeError("接续镜头的帧数不对")
     ext_job = job.get("extend")
     if ext_job:
         job["stage"] = "截取视频"
@@ -3968,7 +4614,7 @@ def worker():
         rec = {k: job.get(k) for k in ("id", "tab", "status", "error", "error_raw", "form", "profile", "request", "trim", "cut", "expand", "prompt_sent",
                                        "request_sent", "out", "out_meta", "poster", "result", "chain", "copy", "blur", "blur_stats",
                                        "created_at", "started_at", "render_started", "finished_at", "fix_of",
-                                       "inpaint", "refmods", "autofix", "extras", "ups_of", "extend_of", "dub_of")}
+                                       "inpaint", "refmods", "autofix", "extras", "ups_of", "extend_of", "dub_of", "auto_win")}
         rec["star"] = False
         with HIST_LOCK:
             HISTORY.insert(0, rec)
@@ -4012,7 +4658,7 @@ def job_brief(job):
         "elapsed": round(now - job["started_at"], 1) if job.get("started_at") else 0,
         "render_elapsed": round(now - job["render_started"], 1) if job.get("render_started") else 0,
         "thumb": job.get("thumb"), "chain": job.get("chain"),
-        "steps": req_steps(req), "windowed": bool(req.get("window_frames")),
+        "steps": req_steps(req), "windowed": bool(req.get("window_frames")), "auto_win": job.get("auto_win"),
     }
 
 
@@ -4262,6 +4908,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True, **depth_info()})
         if path == "/api/announce":
             return self.send_json({"ok": True, "items": announcements()})
+        if path == "/api/promo":
+            css = promo_css()      # 顺带告诉界面样式的版本：网站改了横幅样式，界面不用重启就换上
+            return self.send_json({"ok": True, **promo_banner(), "css_v": hashlib.md5(css.encode("utf-8")).hexdigest()[:12]})
+        if path == "/api/promo.css":
+            data = promo_css().encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/css; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return self.wfile.write(data)
         if path == "/api/mcp":
             import mcp_clients
             cmd, args = self._mcp_cmd()
@@ -4388,7 +5045,7 @@ class Handler(BaseHTTPRequestHandler):
                      "checkpoint": Path(prof[0]).name if prof else "",
                      "loras": [f"{Path(a).stem}:{b}" + (f":{c}" if c else "") for a, b, c in prof[1]] if prof else [],
                      "uptime": round(time.time() - TELA.started_at) if TELA.alive() else 0},
-            "gpu": GPU, "sys": SYS, "current": brief, "queue": queued,
+            "gpu": GPU, "sys": SYS, "current": brief, "queue": queued, "vram": vram_view(),
         }
 
     # --------------------------------------------------------- POST
@@ -4709,6 +5366,8 @@ class Handler(BaseHTTPRequestHandler):
         """用系统浏览器打开模型下载页。只开名单里的地址。"""
         url = str(self.read_json().get("url") or "")
         ann = [b["url"] for it in (ANNOUNCE["items"] or []) for b in it.get("buttons") or []]       # 公告里的按钮
+        pd = PROMO["data"] or {}
+        ann += [c["link"] for c in pd.get("cards") or [] if c.get("link")] + ([pd["button_link"]] if pd.get("button_link") else [])   # 顶部广告条
         if url not in [u for _, u in MODEL_LINKS] + [u for L in LORA_LINKS.values() for _, u in L] + ann:
             return self.send_json({"ok": False, "error": "不在名单里的地址"}, 400)
         if CLOUD:
@@ -4785,6 +5444,56 @@ class Handler(BaseHTTPRequestHandler):
             QUEUE_LOCK.notify()
         log(f"收到{what}任务 {job['id'][:6]}：{Path(src['out']).name}")
         return self.send_json({"ok": True, "id": job["id"]})
+
+    def post_api_pack_pick(self):
+        """弹 Windows 原生选择框：kind=dir 选制作包文件夹，kind=file 选分镜 md / 制作包 zip。"""
+        if CLOUD:
+            return self.send_json({"ok": False, "error": "云端没有本机选择框"}, 400)
+        kind = "dir" if self.read_json().get("kind") == "dir" else "file"
+        try:
+            path = native_pick(kind, "选制作包文件夹" if kind == "dir" else "选分镜 md 或制作包 zip")
+        except Exception as e:
+            return self.send_json({"ok": False, "error": str(e)}, 500)
+        return self.send_json({"ok": True, "path": path})
+
+    def post_api_pack_read(self):
+        if CLOUD:
+            return self.send_json({"ok": False, "error": "云端读不了本机文件"}, 400)
+        try:
+            return self.send_json({"ok": True, **pack_read(self.read_json().get("path"))})
+        except Exception as e:
+            return self.send_json({"ok": False, "error": str(e)}, 400)
+
+    def post_api_pack_writeback(self):
+        """在 Studio 里改过的提示词写回制作包（覆盖原文件）。"""
+        if CLOUD:
+            return self.send_json({"ok": False, "error": "云端改不了本机文件"}, 400)
+        body = self.read_json()
+        try:
+            return self.send_json({"ok": True, **pack_writeback(body.get("path"), str(body.get("title") or ""), body.get("edits") or [])})
+        except Exception as e:
+            return self.send_json({"ok": False, "error": str(e)}, 400)
+
+    def post_api_pack_import(self):
+        """制作包里用到的素材放进素材库，返回 相对路径 → 素材库路径。"""
+        if CLOUD:
+            return self.send_json({"ok": False, "error": "云端读不了本机文件"}, 400)
+        body = self.read_json()
+        root = Path(str(body.get("root") or ""))
+        if not root.is_dir():
+            return self.send_json({"ok": False, "error": "制作包文件夹不在了"}, 404)
+        paths, items = {}, {}
+        try:
+            for rel in body.get("rels") or []:
+                p = (root / str(rel)).resolve()
+                if root.resolve() not in p.parents or not p.is_file():
+                    return self.send_json({"ok": False, "error": f"包里找不到 {rel}"}, 404)
+                it = import_input(p)
+                paths[rel] = it["path"]
+                items[it["path"]] = {k: it.get(k) for k in ("path", "name", "kind", "meta", "poster", "strip")}   # 素材格里显示用
+        finally:
+            save_index()
+        return self.send_json({"ok": True, "paths": paths, "items": items})
 
     def post_api_extend(self):
         """给历史里的一条成片续写。"""

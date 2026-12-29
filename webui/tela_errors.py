@@ -43,6 +43,21 @@ def _nolora(m, t):
     return "找不到 LoRA 文件：" + name + "。它可能被移走、改名或删掉了。在下面的 LoRA 里重新选一个，或者把文件放回 models\\loras。"
 
 
+def _notensor(m, t):
+    # tela 的报错是「某文件: no tensor 权重名」，缺的不一定在主模型里，也可能是 VAE、文本编码器或 LoRA
+    f = re.split(r"[\\/]", (m.group(1) or "").strip())[-1]
+    low = f.lower()
+    if not f:
+        return "tela 读模型时缺了一个权重。多半是主模型是未剪枝版（只能在 ComfyUI 里用），在「模型」里换一个文件名带 pruned 的；换了还这样，就是 VAE、文本编码器或 LoRA 和 tela 不配套。"
+    if re.search(r"vae", low):
+        return f"VAE 文件 {f} 缺了 tela 要的权重，和 tela 不配套（常见于从 ComfyUI 认过来的改版 VAE）。把模型目录 vae 文件夹里的这个文件换成官方的 MiniMax H3 VAE。"
+    if re.search(r"umt5|t5|text_enc|clip|gemma|qwen", low):
+        return f"文本编码器 {f} 缺了 tela 要的权重，和 tela 不配套。到 设置 → 文本编码器 换回默认，或者换一个标着 ✓ 的。"
+    if "lora" in low or "loras" in (m.group(1) or "").lower():
+        return f"LoRA {f} 缺了 tela 要的权重，加载不了。去掉这个 LoRA 再试。"
+    return f"{f} 里缺了 tela 要的权重：如果这是主模型，多半是未剪枝版（只能在 ComfyUI 里用），换一个文件名带 pruned 的。"
+
+
 def _win32(m, t):
     return {"2": "找不到文件：路径不对，或者文件被移走了。", "3": "找不到文件夹：路径不对，或者文件夹被移走了。",
             "5": "没有权限读这个文件：换一个文件夹放模型，或者检查杀毒软件有没有拦。",
@@ -215,8 +230,7 @@ _TABLE = [
     (r"LoRA not found: (.*)", _nolora),
     (r"names no linear of the model|LoRA .*(unsupported|unknown) (target|module|key)",
      "这个 LoRA 里有 tela 不支持的层（比如 adaln_proj），加载不了。去掉这个 LoRA，或者换一个版本（例如 turbo 8 步的 v1.2 换成 v1.0）。"),
-    (r"no tensor",
-     "这个主模型 tela 读不了，多半是未剪枝版（只能在 ComfyUI 里用）。在「模型」里换一个文件名带 pruned 的。"),
+    (r"([^\s:]*\.safetensors)?:? *no tensor", _notensor),
     (r"pre-quantized self-contained (INT4|NVFP4)",
      "这个主模型是 INT4 / NVFP4 量化版，工作台是按 int8 启动的，加载不了。换成 int8 版的主模型（文件名带 int8）。"),
     (r"block sidecar|missing (NVFP4|W4A4) block tensors|unsupported ComfyUI NVFP4|missing NVFP4 probe",
@@ -318,6 +332,9 @@ def explain_tail(lines):
     lines = [x.strip() for x in lines if x and x.strip()]
     lines = [x for x in lines if not x.startswith(("$ ", "[工作台]", "[诊断]"))]
     real = [x for x in lines if not re.search(r"^\[tela:perf\]|event=|_mib=|^cache |^text_encoder prefix", x)] or lines
+    # tela 的 warning 不是报错：自动分窗那条还带着「Consider --quant dit=w4a8 with an INT4/W4A4 checkpoint」的建议，
+    # 会被当成「这块显卡跑不了这种量化格式」。认报错时先跳过 warning 行
+    real = [x for x in real if not re.search(r"\bwarning: ", x, re.I)] or real
     for x in reversed(real):
         zh, raw = explain(x)
         if raw and "还不认识" not in zh:
