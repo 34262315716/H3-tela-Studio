@@ -329,7 +329,7 @@ async function askWinSplit(jobs, name) {
     <div class="ws-wins">${winPlan(+b.j.request.frames, +b.j.request.window_frames, +b.j.request.window_overlap || 0, b.j.cut).map(({ a, b: c }, i) => `<i title="窗口 ${i + 1} 在成片里占 ${a.toFixed(2)}–${c.toFixed(2)} 秒">窗口 ${i + 1}<em>${a.toFixed(1)}–${c.toFixed(1)} 秒</em></i>`).join('')}</div></div>`).join('');
   const html = `<div class="ws">
     <p class="ws-lead">${single ? `这条视频会分成 <b>${bad[0].w.length} 个窗口</b>，提示词${state(bad[0])}。` : `下面 ${bad.length} 块会分窗口，提示词没有按窗口分段。`}</p>
-    ${rows}
+    ${single ? rows : `<div class="ws-list">${rows}</div>`}
     <p class="ws-why"><b class="warn">不分段的后果：</b>tela 每个窗口只读一段提示词。没分段时每个窗口都拿到整段，<b>会从头再演一遍，看起来像在循环</b>。</p>
     <p class="ws-how"><b>怎么写：</b>用 <code>||</code> 分成和窗口一样多的段，每段一个完整的六段式。第 2 段起，开头一句「接着上一段的画面原样延续」（约 ${ov} 秒），后面<b>只写这个窗口新出现的镜头</b>。前面演过的镜头和台词不要再写，写了会重播。</p>
     <div class="ws-tpl"><div class="t"><b>${ic('spark', 's')}让 AI 帮你改</b><span>复制改写模板（已经带上这条视频的窗口时间），粘贴到 ChatGPT、Claude、DeepSeek 这类 AI 聊天窗口，提示词可以贴在模板最后一起发，也可以下一条再发，把改好的结果贴回提示词框。</span></div>${single ? `<button class="gbtn ws-cp big" data-copytpl="w0">${ic('doc', 's')}复制模板</button>` : ''}</div>
@@ -1373,7 +1373,7 @@ function templateMenu(anchor) {
 function askBox(title, { sub = '', html = '', cls = '', extra = '', ok = '确定', cancel = '取消', danger = false, input = null, placeholder = '' } = {}) {
   return new Promise(res => {
     const el = document.createElement('div'); el.className = 'ask';
-    el.innerHTML = `<div class="ask-box mini ${cls}" role="dialog" aria-modal="true"><h3>${esc(title)}</h3>${sub ? `<p>${esc(sub)}</p>` : ''}${html}
+    el.innerHTML = `<div class="ask-box mini ${cls}" role="dialog" aria-modal="true"><button class="ask-x" data-k="x" title="关闭（Esc）">${ic('x', 's')}</button><h3>${esc(title)}</h3>${sub ? `<p>${esc(sub)}</p>` : ''}${html}
       ${input !== null ? `<input class="ask-in" value="${esc(input)}" placeholder="${esc(placeholder)}" maxlength="40">` : ''}
       <div class="ask-foot">${cancel ? `<button class="gbtn" data-k="x">${esc(cancel)}</button>` : '<span class="grow"></span>'}${extra ? `<span class="grow"></span><button class="gbtn" data-k="ok">${esc(ok)}</button><button class="gbtn ask-ok" data-k="extra">${esc(extra)}</button>` : `<button class="gbtn ask-ok ${danger ? 'danger' : ''}" data-k="ok">${esc(ok)}</button>`}</div></div>`;
     const inp = () => $('.ask-in', el);
@@ -3054,7 +3054,7 @@ function renderUpd() {
     ${st === 'downloading' || st === 'paused' ? `<div class="upd-bar"><i style="width:${pct}%"></i></div>` : ''}
     ${news && u.notes ? `<div class="upd-notes">${u.date ? `<b>${esc(u.date)}</b>` : ''}${esc(u.notes)}</div>` : ''}
     ${u.failure && ['error', 'downloading', 'paused'].includes(st) ? `<div class="upd-fail">${esc(u.failure)}</div>` : ''}
-    <div class="upd-foot"><a data-upd="local">从本地更新包安装</a><span>只更新程序文件，模型、素材、成片和设置都不动</span><input type="file" id="updFile" accept=".zip" hidden></div>`;
+    <div class="upd-foot"><button class="gbtn upd-local" data-upd="local">${ic('folder', 's')}从本地更新包安装</button><span>选下载好的更新包 zip。只更新程序文件，模型、素材、成片和设置都不动</span><input type="file" id="updFile" accept=".zip" hidden></div>`;
 }
 async function updFetch() { try { const r = await api('/api/update'); UPD = r && r.state ? r : null; renderUpd(); } catch (e) {} return UPD; }
 function updWatch() {
